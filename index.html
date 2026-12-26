@@ -570,7 +570,7 @@ tr:last-child td{border-bottom:none;}tr:hover td{background:#fafafa;cursor:point
 // login screen and logged to the console, so a quick hard refresh + glance
 // tells him definitively whether Netlify is actually serving THIS file yet,
 // instead of guessing at whether a reported bug was ever really fixed.
-const BUILD_STAMP='2026-12-26-login-shifts';
+const BUILD_STAMP='2026-12-26-fresh-filters';
 console.log('[EdvantEdge CRM] build', BUILD_STAMP);
 const SB_URL='https://qyubbieikviesfcorusq.supabase.co';
 const SB_KEY=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF5','dWJiaWVpa3ZpZXNmY29ydXNxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzU0OTkzNjEsImV4cCI6MjA5MTA3NTM2MX0.t_4mZWd_Qo1KHrGN9imMnnpn6UkLtLFrOeI2Q9lPD08'].join('');
@@ -9341,8 +9341,15 @@ function ffBuildQuery(ff, sel){
   else if(ff.agent)              q = q.eq('agent_id', ff.agent);
   if(ff.search){
     const t = String(ff.search).replace(/[,()]/g,' ').trim();
-    if(t) q = q.or(`parent_name.ilike.*${t}*,phone_code.ilike.*${t}*,email.ilike.*${t}*`);
+    if(t) q = q.or(`parent_name.ilike.*${t}*,child_name.ilike.*${t}*,phone_code.ilike.*${t}*,phone.ilike.*${t}*,email.ilike.*${t}*`);
   }
+  if(ff.phone){
+    const t = String(ff.phone).replace(/[,()]/g,' ').trim();
+    if(t) q = q.or(`phone_code.ilike.*${t}*,phone.ilike.*${t}*`);
+  }
+  if(ff.grade)     q = q.eq('grade', ff.grade);
+  if(ff.ethnicity) q = q.eq('ethnicity', ff.ethnicity);
+  if(ff.priority)  q = q.eq('priority', ff.priority);
   return q;
 }
 
@@ -9392,6 +9399,10 @@ function renderFreshLeads(){
       ${ff.search?`<span onclick="S.ffFilter={...S.ffFilter||{},search:''};loadFreshLeads()" title="Clear search"
         style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;color:#98a4b5;font-size:14px;font-weight:700;line-height:1">&times;</span>`:''}
     </div>
+    <input type="text" id="fresh-phone" placeholder="📞 Phone number" value="${h(ff.phone||'')}"
+      oninput="S.ffFilter={...S.ffFilter||{},phone:this.value};ffDebounce()"
+      onkeydown="if(event.key==='Enter'){clearTimeout(_ffTimer);loadFreshLeads();}"
+      style="${ss};width:150px">
     <select onchange="S.ffFilter={...S.ffFilter||{},dataset:this.value};loadFreshLeads()" style="${ss}">
       <option value="">All Datasets</option>
       ${uSets.map(d=>`<option value="${h(d)}" ${ff.dataset===d?'selected':''}>${h(d)}</option>`).join('')}
@@ -9405,12 +9416,25 @@ function renderFreshLeads(){
       ${uZones.map(z=>`<option value="${h(z)}" ${ff.zone===z?'selected':''}>${h(z)}</option>`).join('')}
       <option value="__blank__" ${ff.zone==='__blank__'?'selected':''}>— No Zone (blank) —</option>
     </select>
+    <select onchange="S.ffFilter={...S.ffFilter||{},grade:this.value};loadFreshLeads()" style="${ss}">
+      <option value="">All Grades</option>
+      ${(M.grades||[]).slice().sort((a,b)=>parseFloat(a)-parseFloat(b)||String(a).localeCompare(b)).map(g=>`<option value="${h(g)}" ${ff.grade===g?'selected':''}>Grade ${h(g)}</option>`).join('')}
+    </select>
+    <select onchange="S.ffFilter={...S.ffFilter||{},ethnicity:this.value};loadFreshLeads()" style="${ss}">
+      <option value="">All Ethnicity</option>
+      ${(M.ethnicities||[]).map(e=>`<option value="${h(e)}" ${ff.ethnicity===e?'selected':''}>${h(e)}</option>`).join('')}
+    </select>
+    <select onchange="S.ffFilter={...S.ffFilter||{},priority:this.value};loadFreshLeads()" style="${ss}">
+      <option value="">All Priority</option>
+      ${['Super Hot','High','Medium','Low'].map(p=>`<option value="${p}" ${ff.priority===p?'selected':''}>${p}</option>`).join('')}
+    </select>
     <select onchange="S.ffFilter={...S.ffFilter||{},agent:this.value};loadFreshLeads()" style="${ss}">
       <option value="">Agent: All</option>
       <option value="__none__" ${ff.agent==='__none__'?'selected':''}>— Unassigned only —</option>
       <option value="__any__"  ${ff.agent==='__any__'?'selected':''}>— Assigned (anyone) —</option>
       ${agents.length?`<optgroup label="── EdvantEdge Agents ──">${agents.map(a=>`<option value="${h(a.id)}" ${ff.agent===a.id?'selected':''}>${h(a.name||a.username)}</option>`).join('')}</optgroup>`:''}
     </select>
+    <button class="btn btn-sm btn-outline" onclick="S.ffFilter={};loadFreshLeads()">Clear</button>
   </div>
 
   <!-- BULK ASSIGN -->
