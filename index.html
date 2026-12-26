@@ -570,7 +570,7 @@ tr:last-child td{border-bottom:none;}tr:hover td{background:#fafafa;cursor:point
 // login screen and logged to the console, so a quick hard refresh + glance
 // tells him definitively whether Netlify is actually serving THIS file yet,
 // instead of guessing at whether a reported bug was ever really fixed.
-const BUILD_STAMP='2026-12-26-fresh-filters';
+const BUILD_STAMP='2026-12-26-fresh-same-filters';
 console.log('[EdvantEdge CRM] build', BUILD_STAMP);
 const SB_URL='https://qyubbieikviesfcorusq.supabase.co';
 const SB_KEY=['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF5','dWJiaWVpa3ZpZXNmY29ydXNxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzU0OTkzNjEsImV4cCI6MjA5MTA3NTM2MX0.t_4mZWd_Qo1KHrGN9imMnnpn6UkLtLFrOeI2Q9lPD08'].join('');
@@ -3116,6 +3116,19 @@ function lgShiftDate(shift,iso){
   if(shift==='UK') return m<8*60?lgPrev(d):d;      // 2 PM–1 AM: after-midnight logins belong to the previous date
   return d;                                        // Australia (same day) / shift not set
 }
+// An agent can work several shifts. Each session is assigned to the agent's shift that started most recently
+// before the login (preferring a shift whose hours contain the login), and dated by that shift's start day.
+const LG_WIN={US:{start:1260,dur:720},UK:{start:840,dur:660},AUS:{start:240,dur:660}};
+function lgAssign(uid,iso){
+  const cand=(_lg.shifts[uid]||[]).filter(k=>LG_WIN[k]); const d=lgDay(iso), m=lgMin(iso);
+  if(!cand.length) return {shift:'',sdate:d};
+  if(cand.length===1) return {shift:cand[0],sdate:lgShiftDate(cand[0],iso)};
+  const info=cand.map(k=>{ const w=LG_WIN[k], el=(m-w.start+1440)%1440; return {k,el,inw:el<w.dur}; });
+  info.sort((a,b)=>(b.inw-a.inw)||(a.el-b.el));
+  const k=info[0].k, w=LG_WIN[k];
+  if(info[0].inw) return {shift:k,sdate:k==='AUS'?d:(m>=w.start?d:lgPrev(d))};
+  return {shift:k,sdate:lgShiftDate(k,iso)};
+}
 function lgRange(){ const t=lgDay(new Date().toISOString()); let from=_lg.from||t, to=_lg.to||from; if(to<from) to=from; return {from,to}; }
 async function lgLoad(quiet){
   if(_lg.busy) return; _lg.busy=true; const rows=[];
@@ -3126,7 +3139,7 @@ async function lgLoad(quiet){
       const {data,error}=await sb.from('crm_login_log').select('*').gte('login_at',since).order('login_at',{ascending:false}).range(from,from+999);
       if(error) throw error; (data||[]).forEach(r=>rows.push(r)); if(!data||data.length<1000) break;
     }
-    try{ const {data}=await sb.rpc('get_user_shifts'); const m={}; (data||[]).forEach(u=>{ if(u.shift) m[u.id]=u.shift; }); _lg.shifts=m; }catch(e){}
+    try{ const {data}=await sb.rpc('get_user_shifts'); const m={}; (data||[]).forEach(u=>{ if(u.shifts&&u.shifts.length) m[u.id]=u.shifts; }); _lg.shifts=m; }catch(e){}
     // flags: first time this agent is seen on an IP / device / in a country compared with their earlier logins
     const seen={}, lastCountry={};
     rows.slice().reverse().forEach(r=>{
@@ -3146,11 +3159,12 @@ function lgSet(k,v){
   else _lg.f[k]=v;
   render();
 }
-async function lgSetShift(uid,v){
+async function lgSetShift(uid,code,on){
   if(isPartnerAdmin()) return;
-  const {error}=await sb.rpc('admin_set_shift',{p_user_id:uid,p_shift:v||null});
-  if(error){ showToast('Could not save shift: '+error.message,'error'); return; }
-  if(v) _lg.shifts[uid]=v; else delete _lg.shifts[uid]; showToast('Shift saved','success'); render();
+  const cur=new Set(_lg.shifts[uid]||[]); on?cur.add(code):cur.delete(code); const arr=[...cur];
+  const {error}=await sb.rpc('admin_set_shifts',{p_user_id:uid,p_shifts:arr});
+  if(error){ showToast('Could not save shift: '+error.message,'error'); render(); return; }
+  if(arr.length) _lg.shifts[uid]=arr; else delete _lg.shifts[uid]; showToast('Shift saved','success'); render();
 }
 function lgPick(id,on){ on?_lg.sel.add(id):_lg.sel.delete(id); }
 function lgPickAll(on,ids){ ids.forEach(i=>on?_lg.sel.add(i):_lg.sel.delete(i)); render(); }
@@ -3170,7 +3184,7 @@ function lgCompute(){
   const isOn=r=>!r.logout_at&&now-new Date(r.last_seen||r.login_at).getTime()<=150000;
   const list=[];
   all.forEach(r=>{
-    const sh=_lg.shifts[r.user_id]||'', sd=lgShiftDate(sh,r.login_at);
+    const as=lgAssign(r.user_id,r.login_at), sh=as.shift, sd=as.sdate;
     if(sd<R.from||sd>R.to) return;
     if(_lg.user&&r.user_id!==_lg.user) return;
     if(_lg.shift&&(_lg.shift==='NONE'?sh:sh!==_lg.shift)) return;
@@ -3213,7 +3227,7 @@ function renderLoginLog(){
   const flagsN=list.filter(r=>(r._flags||[]).length).length, totAll=days.reduce((a,d)=>a+d.secs,0);
   const alerts=multi.map(u=>`<div class="card" style="background:#fffbeb;border-color:#f59e0b;margin-bottom:8px;font-size:12px">⚠️ <b>${h(online[u][0].agent_name)}</b> is logged in ${online[u].length} times right now: ${online[u].map(s=>h([s.city,s.country].filter(Boolean).join(', ')||s.ip||'?')).join(' · ')}</div>`).join('');
   const canSet=!isPartnerAdmin();
-  const shiftSel=(uid)=>canSet?`<select onchange="lgSetShift('${h(uid)}',this.value)" style="${sel};padding:4px 6px"><option value="">Not set</option>${Object.keys(LG_SHIFTS).map(k=>`<option value="${k}" ${_lg.shifts[uid]===k?'selected':''}>${k}</option>`).join('')}</select>`:h(_lg.shifts[uid]||'Not set');
+  const shiftSel=(uid)=>canSet?`<span style="display:flex;gap:10px">${Object.keys(LG_SHIFTS).map(k=>`<label style="display:flex;gap:3px;align-items:center;cursor:pointer"><input type="checkbox" ${(_lg.shifts[uid]||[]).includes(k)?'checked':''} onchange="lgSetShift('${h(uid)}','${k}',this.checked)">${k}</label>`).join('')}</span>`:h((_lg.shifts[uid]||[]).join(', ')||'Not set');
   const shName=s=>LG_SHIFTS[s]||'Shift not set';
   const groups=['US','UK','AUS',''].map(s=>{ const ds=days.filter(d=>(d.shift||'')===s); if(!ds.length) return '';
     const t=ds.reduce((a,d)=>a+d.secs,0);
@@ -3247,7 +3261,7 @@ function renderLoginLog(){
   <div class="card" style="margin-bottom:14px"><div style="font-weight:800">📊 Login hours by shift date <span style="font-weight:400;font-size:12px;color:var(--text2)">${R.from}${R.to!==R.from?' → '+R.to:''}</span></div>
     ${groups||'<div style="text-align:center;padding:20px;color:var(--text2)">No logins in this range.</div>'}
     <p style="font-size:11px;color:var(--text2);margin:10px 0 0">An overnight shift is one working day, dated by the day it started (US 9 PM–9 AM, UK 2 PM–1 AM IST). Australia (4 AM–3 PM IST) is the same calendar day. Multiple sessions in a day are added up; overlapping sessions are counted once. Times are IST.</p>
-    ${canSet&&agents.length?`<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;font-weight:700">⚙ Set each agent's shift</summary><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;margin-top:8px">${agents.map(([id,n])=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px"><b>${h(n)}</b>${shiftSel(id)}</div>`).join('')}</div></details>`:''}
+    ${canSet&&agents.length?`<details style="margin-top:10px"><summary style="cursor:pointer;font-size:12px;font-weight:700">⚙ Set the countries each agent dials for (tick one or more)</summary><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;margin-top:8px">${agents.map(([id,n])=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px"><b>${h(n)}</b>${shiftSel(id)}</div>`).join('')}</div></details>`:''}
   </div>
   <div class="card">
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px"><b>🕘 Login records</b>
@@ -9343,14 +9357,45 @@ function ffBuildQuery(ff, sel){
     const t = String(ff.search).replace(/[,()]/g,' ').trim();
     if(t) q = q.or(`parent_name.ilike.*${t}*,child_name.ilike.*${t}*,phone_code.ilike.*${t}*,phone.ilike.*${t}*,email.ilike.*${t}*`);
   }
-  if(ff.phone){
-    const t = String(ff.phone).replace(/[,()]/g,' ').trim();
-    if(t) q = q.or(`phone_code.ilike.*${t}*,phone.ilike.*${t}*`);
-  }
+  if(ff.parent) q = q.ilike('parent_name','%'+ff.parent+'%');
+  if(ff.child)  q = q.ilike('child_name','%'+ff.child+'%');
+  if(ff.phone){ const d=String(ff.phone).replace(/\D/g,''); if(d) q = q.ilike('phone_code','%'+d+'%'); }
   if(ff.grade)     q = q.eq('grade', ff.grade);
   if(ff.ethnicity) q = q.eq('ethnicity', ff.ethnicity);
   if(ff.priority)  q = q.eq('priority', ff.priority);
+  if(ff.dials){
+    if(ff.dials==='custom'){ if(ff.dmin!==undefined) q=q.gte('total_dials',ff.dmin); if(ff.dmax!==undefined) q=q.lte('total_dials',ff.dmax); }
+    else if(String(ff.dials).endsWith('+')) q=q.gte('total_dials',parseInt(ff.dials));
+    else q=q.eq('total_dials',parseInt(ff.dials));
+  }
   return q;
+}
+
+
+function ffDialsChanged(sel){ const r=document.getElementById('ff-dials-range'); if(r) r.style.display=sel.value==='custom'?'inline-flex':'none'; ffApply(); }
+// Reads every box of the Fresh Leads filter bar (same fields as All Leads) and reloads. All filters combine (AND).
+function ffApply(){
+  const v=id=>(document.getElementById(id)?.value||'').trim();
+  const f={parent:v('ff-p'),child:v('ff-ch'),phone:v('ff-ph'),country:v('ff-country'),zone:v('ff-zone'),grade:v('ff-grade'),ethnicity:v('ff-eth'),dataset:v('ff-ds'),agent:v('ff-agent'),dials:v('ff-dials')};
+  if(f.dials==='custom'){ const mn=parseInt(v('ff-dmin')), mx=parseInt(v('ff-dmax')); if(!isNaN(mn)) f.dmin=mn; if(!isNaN(mx)) f.dmax=mx; }
+  Object.keys(f).forEach(k=>{ if(f[k]===''||f[k]==null) delete f[k]; });
+  S.ffFilter=f; loadFreshLeads();
+}
+async function ffExportCSV(){
+  if(isPartnerAdmin()){showToast('Not available for your account','error');return;}
+  const btn=document.getElementById('ff-export-btn'); if(btn){btn.disabled=true;btn.textContent='Exporting…';}
+  try{
+    const rows=[], ff=S.ffFilter||{};
+    for(let from=0;from<100000;from+=1000){
+      const {data,error}=await ffBuildQuery(ff,'*').order('added_at',{ascending:false}).range(from,from+999);
+      if(error) throw error; (data||[]).forEach(r=>rows.push(r)); if(!data||data.length<1000) break;
+    }
+    if(!rows.length){ showToast('No leads match these filters','error'); return; }
+    const head=['ID','Parent Name','Child Name','Grade','Phone','Alt Phone','Email','City','Country','Zone','Ethnicity','Data Set','Agent','Total Dials','Added'];
+    lgCsv('fresh_leads_'+new Date().toISOString().slice(0,10)+'.csv',head,rows.map(l=>[l.id,l.parent_name,l.child_name,l.grade,l.phone_code||l.phone,l.alt_phone,l.email,l.city,l.Country||l.country,l.Zone||l.zone,l.ethnicity,l.data_set,agentNameById(l.agent_id),l.total_dials,l.added_at?String(l.added_at).slice(0,10):'']));
+    showToast('Exported '+rows.length.toLocaleString()+' leads','success');
+  }catch(e){ showToast('Export failed: '+(e.message||e),'error'); }
+  finally{ if(btn){btn.disabled=false;btn.textContent='⬇ Export CSV';} }
 }
 
 let _ffTimer=null;
@@ -9391,50 +9436,41 @@ function renderFreshLeads(){
 
   <!-- FILTER BAR -->
   <div style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-    <div style="position:relative;display:inline-block">
-      <input type="text" id="fresh-search" placeholder="🔍 Search name / phone / email" value="${ff.search||''}"
-        oninput="S.ffFilter={...S.ffFilter||{},search:this.value};ffDebounce()"
-        onkeydown="if(event.key==='Enter'){clearTimeout(_ffTimer);loadFreshLeads();}"
-        style="${ss};width:210px;padding-right:26px">
-      ${ff.search?`<span onclick="S.ffFilter={...S.ffFilter||{},search:''};loadFreshLeads()" title="Clear search"
-        style="position:absolute;right:8px;top:50%;transform:translateY(-50%);cursor:pointer;color:#98a4b5;font-size:14px;font-weight:700;line-height:1">&times;</span>`:''}
-    </div>
-    <input type="text" id="fresh-phone" placeholder="📞 Phone number" value="${h(ff.phone||'')}"
-      oninput="S.ffFilter={...S.ffFilter||{},phone:this.value};ffDebounce()"
-      onkeydown="if(event.key==='Enter'){clearTimeout(_ffTimer);loadFreshLeads();}"
-      style="${ss};width:150px">
-    <select onchange="S.ffFilter={...S.ffFilter||{},dataset:this.value};loadFreshLeads()" style="${ss}">
-      <option value="">All Datasets</option>
-      ${uSets.map(d=>`<option value="${h(d)}" ${ff.dataset===d?'selected':''}>${h(d)}</option>`).join('')}
-    </select>
-    <select onchange="S.ffFilter={...S.ffFilter||{},country:this.value};loadFreshLeads()" style="${ss}">
-      <option value="">All Countries</option>
+    <input id="ff-p"  placeholder="🔍 Parent" value="${h(ff.parent||'')}" onkeydown="if(event.key==='Enter')ffApply()" style="${ss};width:120px">
+    <input id="ff-ch" placeholder="🔍 Child"  value="${h(ff.child||'')}"  onkeydown="if(event.key==='Enter')ffApply()" style="${ss};width:110px">
+    <input id="ff-ph" placeholder="🔍 Phone"  value="${h(ff.phone||'')}"  onkeydown="if(event.key==='Enter')ffApply()" style="${ss};width:110px">
+    <select id="ff-country" onchange="ffApply()" style="${ss}">
+      <option value="">All Countries (${uCountries.length})</option>
       ${uCountries.map(c=>`<option value="${h(c)}" ${ff.country===c?'selected':''}>${h(c)}</option>`).join('')}
     </select>
-    <select onchange="S.ffFilter={...S.ffFilter||{},zone:this.value};loadFreshLeads()" style="${ss}">
-      <option value="">All Zones</option>
+    <select id="ff-zone" onchange="ffApply()" style="${ss}">
+      <option value="">All Zones (${uZones.length})</option>
       ${uZones.map(z=>`<option value="${h(z)}" ${ff.zone===z?'selected':''}>${h(z)}</option>`).join('')}
       <option value="__blank__" ${ff.zone==='__blank__'?'selected':''}>— No Zone (blank) —</option>
     </select>
-    <select onchange="S.ffFilter={...S.ffFilter||{},grade:this.value};loadFreshLeads()" style="${ss}">
-      <option value="">All Grades</option>
-      ${(M.grades||[]).slice().sort((a,b)=>parseFloat(a)-parseFloat(b)||String(a).localeCompare(b)).map(g=>`<option value="${h(g)}" ${ff.grade===g?'selected':''}>Grade ${h(g)}</option>`).join('')}
+    <select id="ff-grade" onchange="ffApply()" style="${ss}">
+      <option value="">All Grades (${(M.grades||[]).length})</option>
+      ${(M.grades||[]).slice().sort((x,y)=>parseFloat(x)-parseFloat(y)||String(x).localeCompare(y)).map(g=>`<option value="${h(g)}" ${ff.grade===g?'selected':''}>${h(g)}</option>`).join('')}
     </select>
-    <select onchange="S.ffFilter={...S.ffFilter||{},ethnicity:this.value};loadFreshLeads()" style="${ss}">
-      <option value="">All Ethnicity</option>
+    <select id="ff-eth" onchange="ffApply()" style="${ss}">
+      <option value="">All Ethnicity (${(M.ethnicities||[]).length})</option>
       ${(M.ethnicities||[]).map(e=>`<option value="${h(e)}" ${ff.ethnicity===e?'selected':''}>${h(e)}</option>`).join('')}
     </select>
-    <select onchange="S.ffFilter={...S.ffFilter||{},priority:this.value};loadFreshLeads()" style="${ss}">
-      <option value="">All Priority</option>
-      ${['Super Hot','High','Medium','Low'].map(p=>`<option value="${p}" ${ff.priority===p?'selected':''}>${p}</option>`).join('')}
+    <select id="ff-ds" onchange="ffApply()" style="${ss}">
+      <option value="">All Datasets (${uSets.length})</option>
+      ${uSets.map(d=>`<option value="${h(d)}" ${ff.dataset===d?'selected':''}>${h(d)}</option>`).join('')}
     </select>
-    <select onchange="S.ffFilter={...S.ffFilter||{},agent:this.value};loadFreshLeads()" style="${ss}">
+    <select id="ff-agent" onchange="ffApply()" style="${ss}">
       <option value="">Agent: All</option>
       <option value="__none__" ${ff.agent==='__none__'?'selected':''}>— Unassigned only —</option>
       <option value="__any__"  ${ff.agent==='__any__'?'selected':''}>— Assigned (anyone) —</option>
-      ${agents.length?`<optgroup label="── EdvantEdge Agents ──">${agents.map(a=>`<option value="${h(a.id)}" ${ff.agent===a.id?'selected':''}>${h(a.name||a.username)}</option>`).join('')}</optgroup>`:''}
+      ${agents.map(a=>`<option value="${h(a.id)}" ${ff.agent===a.id?'selected':''}>${h(a.name||a.username)}</option>`).join('')}
     </select>
-    <button class="btn btn-sm btn-outline" onclick="S.ffFilter={};loadFreshLeads()">Clear</button>
+    <select id="ff-dials" onchange="ffDialsChanged(this)" title="Filter by how many times the lead was dialed" style="${ss}">${dialFilterOptionsHTML().replace('value="'+(ff.dials||'')+'"','value="'+(ff.dials||'')+'" selected')}</select>
+    <span id="ff-dials-range" style="display:${ff.dials==='custom'?'inline-flex':'none'};gap:4px;align-items:center;font-size:12px">from <input id="ff-dmin" type="number" min="0" placeholder="min" value="${ff.dmin??''}" style="width:60px;${ss}"> to <input id="ff-dmax" type="number" min="0" placeholder="max" value="${ff.dmax??''}" style="width:60px;${ss}"></span>
+    <button class="btn btn-red btn-sm" onclick="ffApply()">Search →</button>
+    <button class="btn btn-outline btn-sm" onclick="S.ffFilter={};loadFreshLeads()">Clear</button>
+    <button class="btn btn-outline btn-sm" id="ff-export-btn" onclick="ffExportCSV()">⬇ Export CSV</button>
   </div>
 
   <!-- BULK ASSIGN -->
